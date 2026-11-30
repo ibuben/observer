@@ -9,6 +9,7 @@ Exec=xm-view
 Icon=exunity-observer
 Terminal=false
 StartupNotify=true
+# X11: WM_CLASS берётся из имени бинарника. Wayland: app_id = имя этого файла без .desktop.
 StartupWMClass=xm-view
 Categories=AudioVideo;Video;
 Keywords=cctv;nvr;xiongmai;hikvision;surveillance;видеонаблюдение;

@@ -39,12 +39,20 @@ const ARCHIVE_BAR: f32 = 148.0;
 const MAX_RANGE_SECS: i64 = 48 * 3600;
 const SIDEBAR: f32 = 276.0;
 const MAX_CELLS: usize = 64;
+/// Совпадает с именем `exunity-observer.desktop`: так Wayland привязывает окно к иконке в доке.
+const LINUX_APP_ID: &str = "exunity-observer";
 
 fn main() -> eframe::Result<()> {
+    #[cfg(unix)]
+    if !claim_single_instance() {
+        return Ok(());
+    }
+
     let icon = load_window_icon();
     let wordmark = load_wordmark();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("eXUnity Observer")
+        .with_app_id(LINUX_APP_ID)
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1100.0, 700.0]);
     if let Some(icon) = icon {
@@ -58,6 +66,8 @@ fn main() -> eframe::Result<()> {
         "eXUnity Observer",
         options,
         Box::new(move |cc| {
+            #[cfg(unix)]
+            remember_repaint_ctx(cc.egui_ctx.clone());
             install_fonts(&cc.egui_ctx);
             apply_style(&cc.egui_ctx, DEFAULT_ACCENT);
             let texture = wordmark.map(|logo| {
@@ -143,6 +153,123 @@ fn square_icon(image: &image::RgbaImage, side: u32) -> egui::IconData {
         width: side,
         height: side,
     }
+}
+
+/// На Linux/Unix второй запуск не открывает новое окно: будит уже работающий процесс.
+#[cfg(unix)]
+fn claim_single_instance() -> bool {
+    let path = singleton_socket_path();
+    match take_instance_slot(&path) {
+        InstanceSlot::AlreadyRunning => false,
+        InstanceSlot::Unavailable => true,
+        InstanceSlot::Primary(listener) => {
+            watch_instance_slot(listener, path);
+            true
+        }
+    }
+}
+
+#[cfg(unix)]
+enum InstanceSlot {
+    Primary(std::os::unix::net::UnixListener),
+    AlreadyRunning,
+    Unavailable,
+}
+
+#[cfg(unix)]
+fn take_instance_slot(path: &Path) -> InstanceSlot {
+    use std::io::ErrorKind;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    match UnixStream::connect(path) {
+        Ok(mut stream) => {
+            let _ = stream.write_all(b"a");
+            return InstanceSlot::AlreadyRunning;
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) =>
+        {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    match UnixListener::bind(path) {
+        Ok(listener) => InstanceSlot::Primary(listener),
+        Err(err) if err.kind() == ErrorKind::AddrInUse => {
+            if let Ok(mut stream) = UnixStream::connect(path) {
+                let _ = stream.write_all(b"a");
+                InstanceSlot::AlreadyRunning
+            } else {
+                InstanceSlot::Unavailable
+            }
+        }
+        Err(_) => InstanceSlot::Unavailable,
+    }
+}
+
+#[cfg(unix)]
+fn watch_instance_slot(listener: std::os::unix::net::UnixListener, path: PathBuf) {
+    thread::spawn(move || {
+        struct SocketFile(PathBuf);
+        impl Drop for SocketFile {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _socket_file = SocketFile(path);
+        for stream in listener.incoming() {
+            if stream.is_err() {
+                break;
+            }
+            SINGLETON_ACTIVATE.store(true, Ordering::SeqCst);
+            if let Ok(guard) = SINGLETON_CTX.lock() {
+                if let Some(ctx) = guard.as_ref() {
+                    ctx.request_repaint();
+                }
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+fn singleton_socket_path() -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| std::env::temp_dir());
+    runtime.join(LINUX_APP_ID).join("singleton.sock")
+}
+
+#[cfg(unix)]
+static SINGLETON_ACTIVATE: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
+static SINGLETON_CTX: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+#[cfg(unix)]
+fn remember_repaint_ctx(ctx: egui::Context) {
+    *SINGLETON_CTX.lock().unwrap() = Some(ctx);
+}
+
+#[cfg(unix)]
+fn focus_if_another_launch(ctx: &egui::Context) {
+    if !SINGLETON_ACTIVATE.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+        egui::UserAttentionType::Informational,
+    ));
 }
 
 fn default_accent() -> [u8; 3] {
@@ -2307,6 +2434,8 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(unix)]
+        focus_if_another_launch(ctx);
         apply_style(ctx, self.accent);
         self.observe_door(ctx);
         let viewport_full = viewport_fullscreen(ctx);
@@ -10852,6 +10981,45 @@ mod tests {
         let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
         assert_eq!(file["strings"]["a"], "моё");
         assert_eq!(file["strings"]["b"], "2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn second_instance_slot_finds_the_first() {
+        use std::os::unix::net::UnixStream;
+
+        let dir = std::env::temp_dir().join(format!("observer-singleton-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("singleton.sock");
+        let first = take_instance_slot(&path);
+        assert!(matches!(first, InstanceSlot::Primary(_)));
+        let InstanceSlot::Primary(listener) = first else {
+            unreachable!();
+        };
+        let activate = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&activate);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stream.is_ok() {
+                    flag.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        });
+        assert!(matches!(
+            take_instance_slot(&path),
+            InstanceSlot::AlreadyRunning
+        ));
+        for _ in 0..50 {
+            if activate.load(Ordering::SeqCst) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(activate.load(Ordering::SeqCst));
+        let _ = UnixStream::connect(&path);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

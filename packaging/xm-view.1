@@ -9,6 +9,12 @@ is the graphical client of eXUnity Observer. It shows live video from
 Xiongmai (XM) and Hikvision recorders and cameras, plays the archive,
 downloads recordings as MP4, and supports sound, PTZ and Hikvision doorbells.
 .PP
+On Linux only one instance runs: a second start asks the existing window to
+come forward instead of opening another copy. The Wayland app id is
+.BR exunity-observer ,
+matching
+.IR exunity-observer.desktop .
+.PP
 Video is decoded and MP4 files are assembled by
 .BR ffmpeg (1),
 which the Debian and Ubuntu package installs as a dependency.
