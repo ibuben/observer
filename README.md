@@ -141,21 +141,28 @@ cargo build --release
 ### Ярлык в меню приложений (по желанию)
 
 ```bash
-mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons
+mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/256x256/apps
 cp target/release/xm-view target/release/xm-nvr ~/.local/bin/
-cp Observer.png ~/.local/share/icons/observer.png
-cat > ~/.local/share/applications/observer.desktop <<EOF
+cp Observer.png ~/.local/share/icons/hicolor/256x256/apps/exunity-observer.png
+cat > ~/.local/share/applications/exunity-observer.desktop <<EOF
 [Desktop Entry]
 Type=Application
 Name=eXUnity Observer
 Exec=$HOME/.local/bin/xm-view
-Icon=$HOME/.local/share/icons/observer.png
+Icon=exunity-observer
+Terminal=false
+StartupNotify=true
+StartupWMClass=xm-view
 Categories=Video;AudioVideo;
 EOF
+update-desktop-database ~/.local/share/applications >/dev/null 2>&1 || true
 ```
+
+Имя файла `exunity-observer.desktop` должно совпадать с Wayland `app_id` программы — иначе в доке появится отдельная «шестерёнка» вместо родной иконки. `StartupWMClass=xm-view` нужен для X11.
 
 ### Особенности Linux
 
+- **Один экземпляр.** Повторный запуск с ярлыка или из терминала не открывает второе окно, а пытается показать уже работающее.
 - **Звук** идёт через ALSA. В системах с PulseAudio или PipeWire он попадает туда через стандартный ALSA-плагин, отдельно ничего настраивать не нужно.
 - **Аппаратное ускорение** включается в настройках программы. На Linux ffmpeg сам выбирает VA-API (Intel/AMD), VDPAU или CUDA (NVIDIA). Если ускорение недоступно, например в виртуальной машине, видео распаковывается процессором.
 - В виртуальной машине без 3D-ускорения окно рисуется программным OpenGL (Mesa llvmpipe). Это работает, но при большом числе камер будет медленнее.
