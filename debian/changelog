@@ -1,3 +1,11 @@
+exunity-observer (1.2.2) unstable; urgency=medium
+
+  * Linux: only one instance; a second start focuses the running window.
+  * Linux: Wayland app_id matches exunity-observer.desktop so the dock
+    keeps the packaged icon instead of a generic gear.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 30 Nov 2026 18:15:00 +0500
+
 exunity-observer (1.2.1) unstable; urgency=medium
 
   * Publish the Ubuntu/Debian package in the GitHub release.
