@@ -1,3 +1,9 @@
+exunity-observer (1.2.1) unstable; urgency=medium
+
+  * Publish the Ubuntu/Debian package in the GitHub release.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 30 Nov 2026 07:00:00 +0500
+
 exunity-observer (1.2.0) unstable; urgency=medium
 
   * Package xm-view and xm-nvr for Ubuntu 22.04+ and Debian 12+.
