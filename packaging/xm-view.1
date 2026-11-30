@@ -1,0 +1,40 @@
+.TH XM-VIEW 1 "November 2026" "eXUnity Observer 1.2.0" "eXUnity Observer"
+.SH NAME
+xm-view \- live video and archive for Xiongmai and Hikvision recorders
+.SH SYNOPSIS
+.B xm-view
+.SH DESCRIPTION
+.B xm-view
+is the graphical client of eXUnity Observer. It shows live video from
+Xiongmai (XM) and Hikvision recorders and cameras, plays the archive,
+downloads recordings as MP4, and supports sound, PTZ and Hikvision doorbells.
+.PP
+Video is decoded and MP4 files are assembled by
+.BR ffmpeg (1),
+which the Debian and Ubuntu package installs as a dependency.
+.SH FILES
+.TP
+.I ~/.local/share/exunity-observer/xm-settings.json
+Devices and settings when the program is installed into a system directory
+such as /usr/bin. Override the parent with the absolute path in
+.BR XDG_DATA_HOME .
+Passwords are stored in this file as plain text.
+.TP
+.I ~/.local/share/exunity-observer/lang/
+Interface translations. Built-in Russian and English are created on first
+start. Packaged translations, including Uzbek, are copied from
+.I /usr/share/exunity-observer/lang
+and user edits are kept.
+.TP
+.I ~/.local/share/exunity-observer/snapshots/
+Saved frames.
+.TP
+.I ~/Downloads/Observer/
+Downloaded recordings.
+.PP
+A portable copy (the release archive or a binary built with cargo) keeps
+settings, languages and snapshots next to the executable when that directory
+is writable.
+.SH SEE ALSO
+.BR xm-nvr (1),
+.BR ffmpeg (1)

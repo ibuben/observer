@@ -1,0 +1,32 @@
+#!/usr/bin/make -f
+# rustc 1.88 or newer has to be on PATH (rustup). The distro rustc is too old.
+# Publish the package from Ubuntu 22.04 so glibc 2.35 covers Ubuntu 22.04+
+# and Debian 12+, and shlibdeps records libasound2 (provided by libasound2t64
+# on Ubuntu 24.04+ and Debian 13).
+
+export DH_VERBOSE = 1
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	@command -v cargo >/dev/null || { echo >&2 "cargo 1.88 or newer is required; install it with rustup"; exit 1; }
+	@echo "glibc: $$(ldd --version | head -n 1)"
+	cargo build --release --locked
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	install -D -m 0755 target/release/xm-view debian/exunity-observer/usr/bin/xm-view
+	install -D -m 0755 target/release/xm-nvr debian/exunity-observer/usr/bin/xm-nvr
+
+override_dh_auto_clean:
+	cargo clean || true
+	dh_auto_clean
+
+override_dh_shlibdeps:
+	dh_shlibdeps -- --ignore-missing-info
+
+override_dh_builddeb:
+	mkdir -p dist
+	dh_builddeb --destdir=$(CURDIR)/dist

@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: eXUnity Observer
+Upstream-Contact: eXUnity LAB <110994089+ibuben@users.noreply.github.com>
+Source: https://github.com/ibuben/observer
+
+Files: *
+Copyright: 2026 eXUnity LAB
+License: LicenseRef-exunity
+ The upstream source tree does not include a separate license file.
+ Copyright (C) 2026 eXUnity LAB. All rights reserved.
+ Redistribution of this package follows the terms set by eXUnity LAB.

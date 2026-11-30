@@ -1,0 +1,43 @@
+.TH XM-NVR 1 "November 2026" "eXUnity Observer 1.2.0" "eXUnity Observer"
+.SH NAME
+xm-nvr \- command-line client for Xiongmai and Hikvision recorders
+.SH SYNOPSIS
+.B xm-nvr
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B xm-nvr
+prints device information, searches recordings, and saves live video or
+archive footage to a file. The default Xiongmai port is 34567 and the default
+user is admin. Pass the password with
+.B \-\-password
+or the
+.B XM_PASSWORD
+environment variable.
+.PP
+The
+.B hik
+command checks a Hikvision device (HTTP port 80 by default): model, cameras,
+the RTSP conversation, and the bytes that actually arrive.
+.SH OPTIONS
+The full list is
+.BR "xm-nvr \-\-help" .
+Common commands:
+.TP
+.B info
+Serial number, firmware and channel count.
+.TP
+.B search
+Recordings of one channel between
+.B \-\-start
+and
+.BR \-\-end .
+.TP
+.B live
+Write a few seconds of live video to
+.BR \-\-out .
+.TP
+.B hik
+Hikvision diagnostics, optional recording download.
+.SH SEE ALSO
+.BR xm-view (1)

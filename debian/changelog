@@ -1,0 +1,7 @@
+exunity-observer (1.2.0) unstable; urgency=medium
+
+  * Package xm-view and xm-nvr for Ubuntu 22.04+ and Debian 12+.
+  * Depend on ffmpeg (>= 4.2), ALSA (including the PulseAudio/PipeWire
+    plugin), X11, Wayland, OpenGL, xkbcommon and xdg-utils.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 30 Nov 2026 06:40:00 +0500

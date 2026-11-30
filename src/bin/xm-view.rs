@@ -8589,18 +8589,153 @@ fn channel_title(device: Option<&LiveDevice>, channel: u16) -> String {
         .unwrap_or_else(|| trf!("Канал {value}", value = channel + 1))
 }
 
+const STATE_DIR_NAME: &str = "exunity-observer";
+/// Переводы из пакета: их копирует первый запуск, правки пользователя остаются на месте.
+const SYSTEM_LANG_DIR: &str = "/usr/share/exunity-observer/lang";
+
 fn settings_path() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join("xm-settings.json")))
-        .unwrap_or_else(|| PathBuf::from("xm-settings.json"))
+    state_dir().join("xm-settings.json")
 }
 
 fn language_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join("lang")))
-        .unwrap_or_else(|| PathBuf::from("lang"))
+    let dir = state_dir().join("lang");
+    let _ = std::fs::create_dir_all(&dir);
+    seed_packaged_languages(&dir);
+    dir
+}
+
+/// Каталог настроек, языков и снимков.
+///
+/// Своя сборка и архив релиза держат их рядом с программой — эта папка должна
+/// быть доступна на запись. Пакет Ubuntu/Debian кладёт `xm-view` в `/usr/bin`,
+/// поэтому там данные живут в `$XDG_DATA_HOME/exunity-observer`
+/// (обычно `~/.local/share/exunity-observer`).
+fn state_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = portable_state_dir().unwrap_or_else(xdg_state_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
+}
+
+fn portable_state_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let parent = resolved.parent()?;
+    if parent_is_packaged(parent) || !directory_is_writable(parent) {
+        return None;
+    }
+    Some(parent.to_path_buf())
+}
+
+/// Каталоги, куда пакет ставит исполняемые файлы. Сюда нельзя писать настройки.
+fn parent_is_packaged(parent: &Path) -> bool {
+    const BINS: &[&str] = &[
+        "/bin",
+        "/sbin",
+        "/usr/bin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ];
+    BINS.iter().any(|dir| parent == Path::new(dir))
+        || parent.starts_with("/usr/lib")
+        || parent.starts_with("/usr/libexec")
+}
+
+fn directory_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(".observer-writable");
+    let Ok(file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&probe)
+    else {
+        return false;
+    };
+    drop(file);
+    let _ = std::fs::remove_file(&probe);
+    true
+}
+
+fn xdg_state_dir() -> PathBuf {
+    data_dir_from(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+fn data_dir_from(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(dir) = xdg {
+        let path = Path::new(dir);
+        if path.is_absolute() {
+            return path.join(STATE_DIR_NAME);
+        }
+    }
+    if let Some(home) = home {
+        if !home.is_empty() {
+            return Path::new(home).join(".local/share").join(STATE_DIR_NAME);
+        }
+    }
+    PathBuf::from(STATE_DIR_NAME)
+}
+
+fn seed_packaged_languages(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(SYSTEM_LANG_DIR) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let source = entry.path();
+        if source.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(name) = source.file_name() else {
+            continue;
+        };
+        let _ = merge_language_file(&dir.join(name), &source);
+    }
+}
+
+/// Дописывает в файл языка строки, которых у пользователя ещё нет.
+fn merge_language_file(dest: &Path, source: &Path) -> std::io::Result<()> {
+    let bundled = std::fs::read(source)?;
+    if !dest.exists() {
+        return std::fs::write(dest, bundled);
+    }
+    let current = std::fs::read_to_string(dest)?.replace('\u{feff}', "");
+    let Ok(mut file) = serde_json::from_str::<serde_json::Value>(&current) else {
+        return Ok(());
+    };
+    let Ok(extra) = serde_json::from_slice::<serde_json::Value>(&bundled) else {
+        return Ok(());
+    };
+    let Some(extra_strings) = extra.get("strings").and_then(|value| value.as_object()).cloned() else {
+        return Ok(());
+    };
+    let Some(root) = file.as_object_mut() else {
+        return Ok(());
+    };
+    let strings = root
+        .entry("strings")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let Some(strings) = strings.as_object_mut() else {
+        return Ok(());
+    };
+    let mut added = false;
+    for (key, value) in extra_strings {
+        if !strings.contains_key(&key) {
+            strings.insert(key, value);
+            added = true;
+        }
+    }
+    if added {
+        if let Ok(pretty) = serde_json::to_string_pretty(&file) {
+            std::fs::write(dest, pretty + "\n")?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes the language files on first start and switches to `wanted`, or to the system
@@ -9743,10 +9878,7 @@ fn run_media(
 }
 
 fn snapshot_dir() -> PathBuf {
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|parent| parent.join("snapshots")))
-        .unwrap_or_else(|| PathBuf::from("snapshots"));
+    let dir = state_dir().join("snapshots");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -10678,5 +10810,48 @@ mod tests {
             fit_range(at("2026-10-02 23:59:59"), start, end, false),
             (at("2026-09-30 23:59:59"), at("2026-10-02 23:59:59"))
         );
+    }
+
+    #[test]
+    fn packaged_binaries_do_not_store_data_beside_themselves() {
+        assert!(parent_is_packaged(Path::new("/usr/bin")));
+        assert!(parent_is_packaged(Path::new("/usr/local/bin")));
+        assert!(parent_is_packaged(Path::new("/usr/lib/exunity-observer")));
+        assert!(!parent_is_packaged(Path::new("/home/user/observer")));
+        assert!(!parent_is_packaged(Path::new("/usr/local/src/observer/target/release")));
+        assert!(!parent_is_packaged(Path::new("/opt/observer")));
+    }
+
+    #[test]
+    fn data_dir_follows_xdg_then_home() {
+        assert_eq!(
+            data_dir_from(Some(std::ffi::OsStr::new("/tmp/data")), Some(std::ffi::OsStr::new("/home/user"))),
+            PathBuf::from("/tmp/data/exunity-observer")
+        );
+        assert_eq!(
+            data_dir_from(Some(std::ffi::OsStr::new("relative")), Some(std::ffi::OsStr::new("/home/user"))),
+            PathBuf::from("/home/user/.local/share/exunity-observer")
+        );
+        assert_eq!(
+            data_dir_from(None, Some(std::ffi::OsStr::new("/home/user"))),
+            PathBuf::from("/home/user/.local/share/exunity-observer")
+        );
+        assert_eq!(data_dir_from(None, None), PathBuf::from("exunity-observer"));
+    }
+
+    #[test]
+    fn merge_language_file_keeps_edits_and_adds_new_keys() {
+        let dir = std::env::temp_dir().join(format!("observer-lang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("uz.json");
+        let dest = dir.join("copy.json");
+        std::fs::write(&source, r#"{"name":"Uzbek","strings":{"a":"1","b":"2"}}"#).unwrap();
+        std::fs::write(&dest, "\u{feff}{\"name\":\"Uzbek\",\"strings\":{\"a\":\"моё\"}}").unwrap();
+        merge_language_file(&dest, &source).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
+        assert_eq!(file["strings"]["a"], "моё");
+        assert_eq!(file["strings"]["b"], "2");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

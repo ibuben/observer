@@ -1,0 +1,11 @@
+packaging/exunity-observer.desktop usr/share/applications
+lang/*.json usr/share/exunity-observer/lang
+packaging/icons/hicolor/16x16/apps/exunity-observer.png usr/share/icons/hicolor/16x16/apps
+packaging/icons/hicolor/22x22/apps/exunity-observer.png usr/share/icons/hicolor/22x22/apps
+packaging/icons/hicolor/24x24/apps/exunity-observer.png usr/share/icons/hicolor/24x24/apps
+packaging/icons/hicolor/32x32/apps/exunity-observer.png usr/share/icons/hicolor/32x32/apps
+packaging/icons/hicolor/48x48/apps/exunity-observer.png usr/share/icons/hicolor/48x48/apps
+packaging/icons/hicolor/64x64/apps/exunity-observer.png usr/share/icons/hicolor/64x64/apps
+packaging/icons/hicolor/128x128/apps/exunity-observer.png usr/share/icons/hicolor/128x128/apps
+packaging/icons/hicolor/256x256/apps/exunity-observer.png usr/share/icons/hicolor/256x256/apps
+packaging/icons/hicolor/512x512/apps/exunity-observer.png usr/share/icons/hicolor/512x512/apps

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=eXUnity Observer
+GenericName=Video surveillance
+GenericName[ru]=Видеонаблюдение
+Comment=Live video and archive for Xiongmai and Hikvision recorders
+Comment[ru]=Живое видео и архив регистраторов Xiongmai и Hikvision
+Exec=xm-view
+Icon=exunity-observer
+Terminal=false
+StartupNotify=true
+StartupWMClass=xm-view
+Categories=AudioVideo;Video;
+Keywords=cctv;nvr;xiongmai;hikvision;surveillance;видеонаблюдение;

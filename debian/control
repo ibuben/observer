@@ -1,0 +1,48 @@
+Source: exunity-observer
+Section: video
+Priority: optional
+Maintainer: eXUnity LAB <110994089+ibuben@users.noreply.github.com>
+Rules-Requires-Root: no
+Build-Depends:
+ debhelper-compat (= 13),
+ build-essential,
+ pkg-config,
+ libasound2-dev,
+Standards-Version: 4.7.0
+Homepage: https://github.com/ibuben/observer
+Vcs-Browser: https://github.com/ibuben/observer
+Vcs-Git: https://github.com/ibuben/observer.git
+
+Package: exunity-observer
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${shlibs:Depends},
+ ffmpeg (>= 4.2),
+ xdg-utils,
+ libxkbcommon0,
+ libxkbcommon-x11-0,
+ libwayland-client0,
+ libwayland-cursor0,
+ libwayland-egl1,
+ libegl1,
+ libgl1,
+ libx11-6,
+ libx11-xcb1,
+ libxcursor1,
+ libxi6,
+ libasound2-plugins | pipewire-alsa,
+Suggests:
+ mesa-va-drivers | intel-media-va-driver,
+Description: client for Xiongmai and Hikvision recorders
+ eXUnity Observer shows live video from Xiongmai (XM) and Hikvision
+ recorders, cameras and doorbells (up to 64 channels), plays the archive
+ and downloads recordings as MP4. Sound, PTZ and a Hikvision door relay
+ are included.
+ .
+ xm-view is the graphical program. xm-nvr is the command-line tool for
+ device info, recording search and saving a stream to a file.
+ .
+ ffmpeg decodes pictures and writes MP4. The window is OpenGL (GLX or
+ EGL) on X11 or Wayland. Sound goes through ALSA and, via the ALSA
+ plugin, to PulseAudio or PipeWire.

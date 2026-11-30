@@ -18,3 +18,17 @@ xm-settings.json
 *.rar
 *.winmd
 Material-Icons-Library-1.jpg
+
+# probe left behind if a portable directory was not writable after all
+.observer-writable
+
+# debian package build
+/dist/
+/debian/exunity-observer/
+/debian/.debhelper/
+/debian/files
+/debian/*.substvars
+/debian/*.debhelper
+/debian/debhelper-build-stamp
+/debian/cargo/
+/debian/tmp/
