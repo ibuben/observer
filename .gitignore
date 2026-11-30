@@ -29,6 +29,7 @@ Material-Icons-Library-1.jpg
 /debian/files
 /debian/*.substvars
 /debian/*.debhelper
+/debian/*.debhelper.log
 /debian/debhelper-build-stamp
 /debian/cargo/
 /debian/tmp/
