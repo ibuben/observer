@@ -123,18 +123,17 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           deb=$(ls exunity-observer_*_amd64.deb)
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
-            --title "Observer $TAG" \
-            --notes "$(cat <<EOF
-## Скачать
-
-| Система | Файл |
-| --- | --- |
-| Windows 10/11, 64 бит | \`observer-${TAG}-windows-x64.zip\` |
-| Linux x86-64, glibc 2.31+ (Ubuntu 20.04+, Debian 11+) | \`observer-${TAG}-linux-x64.tar.gz\` |
-| Ubuntu 22.04+ и Debian 12+, amd64 | \`${deb}\` |
-
-Архив Linux распакуйте в папку, доступную на запись: для него отдельно нужен ffmpeg. Пакет \`.deb\` ставит ffmpeg и библиотеки окна сам: \`sudo apt install ./${deb}\`. Настройки пакета лежат в \`~/.local/share/exunity-observer\`.
-EOF
-)"
+          {
+            echo "## Скачать"
+            echo
+            echo "| Система | Файл |"
+            echo "| --- | --- |"
+            echo "| Windows 10/11, 64 бит | \`observer-${TAG}-windows-x64.zip\` |"
+            echo "| Linux x86-64, glibc 2.31+ (Ubuntu 20.04+, Debian 11+) | \`observer-${TAG}-linux-x64.tar.gz\` |"
+            echo "| Ubuntu 22.04+ и Debian 12+, amd64 | \`${deb}\` |"
+            echo
+            echo "Архив Linux распакуйте в папку, доступную на запись: для него отдельно нужен ffmpeg. Пакет \`.deb\` ставит ffmpeg и библиотеки окна сам: \`sudo apt install ./${deb}\`. Настройки пакета лежат в \`~/.local/share/exunity-observer\`."
+          } > release-notes.md
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "Observer $TAG" --notes-file release-notes.md
           gh release upload "$TAG" observer-*.zip observer-*.tar.gz exunity-observer_*.deb --clobber
