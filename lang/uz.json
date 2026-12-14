@@ -50,6 +50,7 @@
     "картинка без перекодирования, в записи не было звука": "tasvir qayta kodlanmagan, yozuvda ovoz yo‘q edi",
     "картинка без перекодирования, звук кодека {codec} не поддерживается": "tasvir qayta kodlanmagan, {codec} ovoz kodeki qo‘llab-quvvatlanmaydi",
     "поток без контейнера, звук кодека {codec} не сохранён": "konteynersiz oqim, {codec} ovoz kodeki saqlanmadi",
+    "поток без контейнера, звук сохраняется только в MP4": "konteynersiz oqim, ovoz faqat MP4 ichida saqlanadi",
     "поток без контейнера": "konteynersiz oqim",
     "Сохранено {mp4_path} · {size} · {sound}": "Saqlandi {mp4_path} · {size} · {sound}",
     "Не удалось собрать MP4: {err}. Оставлен поток {kept}": "MP4 yig‘ib bo‘lmadi: {err}. {kept} oqimi qoldirildi",
