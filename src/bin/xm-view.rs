@@ -35,7 +35,7 @@ const HEADER: egui::Color32 = egui::Color32::from_rgb(36, 42, 50);
 const CELL_RADIUS: f32 = 8.0;
 const TOP_BAR: f32 = 58.0;
 const LIVE_BOTTOM_BAR: f32 = 64.0;
-const ARCHIVE_BAR: f32 = 148.0;
+const ARCHIVE_BAR: f32 = 170.0;
 const MAX_RANGE_SECS: i64 = 48 * 3600;
 const SIDEBAR: f32 = 276.0;
 const MAX_CELLS: usize = 64;
@@ -934,6 +934,7 @@ struct Viewer {
     download_to: i64,
     download_draft: Option<DownloadDraft>,
     archive_playing: Option<PlayingClip>,
+    archive_sound: bool,
     seek_preview: Option<(i64, Instant, i64)>,
     archive_device: u64,
     archive_channel: u16,
@@ -1090,6 +1091,7 @@ impl Viewer {
             download_to: 0,
             download_draft: None,
             archive_playing: None,
+            archive_sound: false,
             seek_preview: None,
             archive_device,
             archive_channel: saved.archive_channel,
@@ -1364,6 +1366,7 @@ impl Viewer {
             self.stop_grid();
         }
         if was_archive && self.page != Page::Archive {
+            self.stop_archive_sound();
             self.archive.stop();
             self.archive_seen = 0;
             self.archive_texture = None;
@@ -2175,16 +2178,13 @@ impl Viewer {
             },
         };
         thread::spawn(move || {
-            let result = (|| -> Result<(u64, u8, u32), String> {
-                let video_path = if pack { &part_path } else { &raw_path };
-                let mut file = File::create(video_path).map_err(|err| err.to_string())?;
-                let mut pcm = if pack {
-                    Some(File::create(&pcm_path).map_err(|err| err.to_string())?)
-                } else {
-                    None
-                };
+            let result = (|| -> Result<(u64, u8, u32, bool, u8), String> {
+                let mut file = File::create(&part_path).map_err(|err| err.to_string())?;
+                let mut pcm = Some(File::create(&pcm_path).map_err(|err| err.to_string())?);
                 let mut pcm_rate = 0u32;
                 let mut pcm_bytes = 0u64;
+                let mut heard = false;
+                let mut silent_codec = None;
                 let mut session =
                     Session::connect(&host, port, &user, &password).map_err(|err| err.to_string())?;
                 if cancel.load(Ordering::Acquire) {
@@ -2202,6 +2202,7 @@ impl Viewer {
                             !cancel.load(Ordering::Acquire)
                         },
                         |audio| {
+                            heard = true;
                             if let (Some(out), Some(chunk)) = (pcm.as_mut(), decode_xm_audio(audio))
                             {
                                 if pcm_rate == 0 {
@@ -2215,6 +2216,8 @@ impl Viewer {
                                         pcm_bytes += 2;
                                     }
                                 }
+                            } else if silent_codec.is_none() {
+                                silent_codec = Some(audio.codec);
                             }
                             !cancel.load(Ordering::Acquire)
                         },
@@ -2222,7 +2225,13 @@ impl Viewer {
                     .map_err(|err| err.to_string())?;
                 drop(file);
                 drop(pcm);
-                Ok((stats.bytes, stats.fps, if pcm_bytes > 0 { pcm_rate } else { 0 }))
+                Ok((
+                    stats.bytes,
+                    stats.fps,
+                    if pcm_bytes > 0 { pcm_rate } else { 0 },
+                    heard,
+                    silent_codec.unwrap_or(0),
+                ))
             })();
             let remove_temps = || {
                 let _ = std::fs::remove_file(&part_path);
@@ -2231,22 +2240,33 @@ impl Viewer {
                 let _ = std::fs::remove_file(&raw_path);
             };
             match result {
-                Ok((bytes, fps, rate)) if pack => {
+                Ok((bytes, fps, rate, heard, codec)) if pack || rate > 0 => {
                     *status.lock().unwrap() = tr("Собираю MP4…").into();
                     let audio = (rate > 0).then_some(pcm_path.as_path());
-                    match pack_mp4(&part_path, audio, rate, fps, &mp4_path, &cancel)
-                    {
+                    match pack_mp4(&part_path, audio, rate, fps, &mp4_path, &cancel) {
                         Ok(()) => {
                             let _ = std::fs::remove_file(&part_path);
                             let _ = std::fs::remove_file(&pcm_path);
-                            let size = std::fs::metadata(&mp4_path).map(|item| item.len()).unwrap_or(bytes);
+                            let size = std::fs::metadata(&mp4_path)
+                                .map(|item| item.len())
+                                .unwrap_or(bytes);
+                            let unsupported = trf!(
+                                "картинка без перекодирования, звук кодека {codec} не поддерживается",
+                                codec = format!("{codec:02X}")
+                            );
                             let sound = if rate > 0 {
-                                tr("картинка без перекодирования, звук AAC")
+                                tr("картинка без перекодирования, звук AAC").to_string()
+                            } else if heard {
+                                unsupported
                             } else {
-                                tr("картинка без перекодирования, в записи не было звука")
+                                tr("картинка без перекодирования, в записи не было звука").to_string()
                             };
-                            *status.lock().unwrap() =
-                                trf!("Сохранено {mp4_path} · {size} · {sound}", mp4_path = mp4_path.display(), size = format_bytes(size), sound = sound);
+                            *status.lock().unwrap() = trf!(
+                                "Сохранено {mp4_path} · {size} · {sound}",
+                                mp4_path = mp4_path.display(),
+                                size = format_bytes(size),
+                                sound = sound
+                            );
                         }
                         Err(err) if cancel.load(Ordering::Acquire) || err == tr("скачивание отменено") => {
                             remove_temps();
@@ -2270,8 +2290,33 @@ impl Viewer {
                         }
                     }
                 }
-                Ok((bytes, _, _)) => {
-                    *status.lock().unwrap() = trf!("Сохранено {raw_path} · {bytes} · поток без контейнера", raw_path = raw_path.display(), bytes = format_bytes(bytes));
+                Ok((bytes, _, _, heard, codec)) => {
+                    let kept = match sniff_saved(&part_path) {
+                        Some(Codec::H265) => {
+                            let hevc = raw_path.with_extension("h265");
+                            let _ = std::fs::rename(&part_path, &hevc);
+                            hevc
+                        }
+                        _ => {
+                            let _ = std::fs::rename(&part_path, &raw_path);
+                            raw_path.clone()
+                        }
+                    };
+                    let _ = std::fs::remove_file(&pcm_path);
+                    let note = if heard {
+                        trf!(
+                            "поток без контейнера, звук кодека {codec} не сохранён",
+                            codec = format!("{codec:02X}")
+                        )
+                    } else {
+                        tr("поток без контейнера").to_string()
+                    };
+                    *status.lock().unwrap() = trf!(
+                        "Сохранено {kept} · {bytes} · {note}",
+                        kept = kept.display(),
+                        bytes = format_bytes(bytes),
+                        note = note
+                    );
                 }
                 Err(err) if cancel.load(Ordering::Acquire) || err == tr("скачивание отменено") => {
                     remove_temps();
@@ -3706,6 +3751,45 @@ impl Viewer {
         *self.cells[index].slot.audio_out.lock().unwrap() = Some(tx);
         self.audio_cell = Some(index);
         self.set_status(tr("Звук камеры"));
+    }
+
+    fn archive_sound_button(&mut self, ui: &mut egui::Ui) {
+        let on = self.archive_sound;
+        let label = if on {
+            with_icon(ph::SPEAKER_HIGH, tr("Звук"))
+        } else {
+            with_icon(ph::SPEAKER_SLASH, tr("Звук"))
+        };
+        if ui
+            .selectable_label(on, label)
+            .on_hover_text(tr("Слушать звук записи"))
+            .clicked()
+        {
+            self.set_archive_sound(!on);
+        }
+    }
+
+    fn stop_archive_sound(&mut self) {
+        *self.archive.audio_out.lock().unwrap() = None;
+        self.archive_sound = false;
+    }
+
+    fn set_archive_sound(&mut self, on: bool) {
+        self.stop_archive_sound();
+        if !on {
+            self.set_status(tr("Звук выключен"));
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(24);
+        let status = Arc::clone(&self.status);
+        thread::spawn(move || play_audio(rx, status));
+        *self.archive.audio_out.lock().unwrap() = Some(tx);
+        self.archive_sound = true;
+        if self.archive_speed == 1 {
+            self.set_status(tr("Звук записи"));
+        } else {
+            self.set_status(tr("Звук записи слышен на обычной скорости"));
+        }
     }
 
     fn ptz_toggle(&mut self, ui: &mut egui::Ui) {
@@ -5549,6 +5633,7 @@ impl Viewer {
                 self.seek_preview = None;
                 self.set_status(tr("Воспроизведение остановлено"));
             }
+            self.archive_sound_button(ui);
             if ui
                 .button(ph::SKIP_FORWARD)
                 .on_hover_text(tr("Следующий файл"))
@@ -5591,9 +5676,16 @@ impl Viewer {
                 {
                     self.cancel_download();
                 }
-                let status = self.status_line();
-                ui.label(egui::RichText::new(status).color(MUTED));
             });
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let status = self.status_line();
+            ui.add(
+                egui::Label::new(egui::RichText::new(status).color(MUTED))
+                    .truncate()
+                    .selectable(false),
+            );
         });
         if self.download_busy.load(Ordering::Acquire) {
             ui.add_space(6.0);
@@ -6492,6 +6584,17 @@ impl Viewer {
         } else {
             tr("Двойной щелчок — на весь экран")
         });
+        if bare {
+            let tools = egui::Rect::from_min_size(
+                egui::pos2(video.right() - 108.0, video.top() + 8.0),
+                egui::vec2(100.0, 28.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(tools), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.archive_sound_button(ui);
+                });
+            });
+        }
         if let Some(strip) = scrubber {
             self.paint_scrubber(ui, strip, bare);
         }
@@ -9585,7 +9688,7 @@ impl HikSound {
     }
 
     fn feed(&mut self, slot: &Arc<StreamSlot>, status: &Mutex<String>, data: &[u8]) {
-        if !self.listening {
+        if !self.listening || slot.play_speed.load(Ordering::Relaxed) > 1 {
             return;
         }
         let Some(format) = self.format.as_ref() else {
@@ -9806,6 +9909,7 @@ fn run_media(
     let mut primed = false;
     let mut resume_key = false;
     let mut asked_key = false;
+    let mut warned_audio = false;
     let mut applied_speed = 1u8;
     let mut forgive = 0u8;
     let live = match job {
@@ -9840,6 +9944,17 @@ fn run_media(
         }
         match session.next_piece() {
             Ok(LivePiece::Audio(audio)) => {
+                if !warned_audio
+                    && slot.audio_out.lock().unwrap().is_some()
+                    && decode_xm_audio(&audio).is_none()
+                    && slot.still(generation)
+                {
+                    warned_audio = true;
+                    *status.lock().unwrap() = trf!(
+                        "Звук: кодек {codec} не поддерживается",
+                        codec = format!("{:02X}", audio.codec)
+                    );
+                }
                 forward_audio(&slot, &audio);
                 continue;
             }
@@ -10530,6 +10645,9 @@ fn ensure_ptz_session(
 }
 
 fn forward_audio(slot: &StreamSlot, audio: &AudioFrame) {
+    if slot.play_speed.load(Ordering::Relaxed) > 1 {
+        return;
+    }
     let sender = slot.audio_out.lock().unwrap().clone();
     let Some(sender) = sender else {
         return;
@@ -10553,8 +10671,9 @@ fn decode_xm_audio(audio: &AudioFrame) -> Option<PcmChunk> {
         9 => 48_000,
         _ => 8000,
     };
-    let samples = match audio.codec {
-        0x0E => audio.data.iter().copied().map(alaw_decode).collect(),
+    // У части регистраторов ONVIF-камера приходит с кодеком 0, а сами байты — G.711 A-law.
+    let samples = match audio.codec & 0x0F {
+        0x0E | 0x00 => audio.data.iter().copied().map(alaw_decode).collect(),
         0x0A => audio.data.iter().copied().map(ulaw_decode).collect(),
         _ => return None,
     };
@@ -11021,5 +11140,31 @@ mod tests {
         assert!(activate.load(Ordering::SeqCst));
         let _ = UnixStream::connect(&path);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn archive_audio_accepts_g711_and_codec_zero() {
+        let alaw = AudioFrame {
+            codec: 0x0E,
+            rate: 2,
+            data: vec![0xD5, 0x55],
+        };
+        let chunk = decode_xm_audio(&alaw).expect("G.711 A-law");
+        assert_eq!(chunk.rate, 8000);
+        assert_eq!(chunk.samples.len(), 2);
+
+        let relayed = AudioFrame {
+            codec: 0x00,
+            rate: 2,
+            data: vec![0xD5],
+        };
+        assert!(decode_xm_audio(&relayed).is_some());
+
+        let unknown = AudioFrame {
+            codec: 0x02,
+            rate: 2,
+            data: vec![0x00],
+        };
+        assert!(decode_xm_audio(&unknown).is_none());
     }
 }

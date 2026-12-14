@@ -1242,6 +1242,10 @@ mod tests {
             payload.extend_from_slice(&time.to_bits().to_le_bytes());
             payload.extend_from_slice(&4u32.to_le_bytes());
             payload.extend_from_slice(&[9, 9, 9, 9]);
+            payload.extend_from_slice(&0x1FAu32.to_be_bytes());
+            payload.extend_from_slice(&[0x0E, 0x02]);
+            payload.extend_from_slice(&2u16.to_le_bytes());
+            payload.extend_from_slice(&[0xD5, 0xD5]);
             payload.extend_from_slice(&[0xFF; 16]);
             packet::write_packet(&mut stream, 1, 1, 1426, &payload).unwrap();
             packet::write_packet(&mut stream, 1, 2, 1426, &[]).unwrap();
@@ -1256,9 +1260,24 @@ mod tests {
             path: Some("/idea0/a.h264".into()),
         };
         let mut out = Vec::new();
-        let stats = session.download(&spec, &mut out).unwrap();
+        let mut audio = Vec::new();
+        let stats = session
+            .download_with(
+                &spec,
+                &mut out,
+                |_| true,
+                |frame| {
+                    audio.push(frame.clone());
+                    true
+                },
+            )
+            .unwrap();
         assert_eq!(out, vec![9, 9, 9, 9]);
         assert_eq!(stats.frames, 1);
         assert_eq!(stats.bytes, 4);
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].codec, 0x0E);
+        assert_eq!(audio[0].rate, 0x02);
+        assert_eq!(audio[0].data, vec![0xD5, 0xD5]);
     }
 }
