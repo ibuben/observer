@@ -8109,6 +8109,9 @@ fn pack_mp4(
     }
     args.extend(["-c:v".into(), "copy".into()]);
     if audio.is_some() {
+        // Сырой H.264/H.265 приходит без меток времени. С `-shortest` ffmpeg
+        // считает такой видеопоток нулевой длины и выкидывает дорожку AAC,
+        // хотя сам файл собирается без ошибки.
         args.extend([
             "-c:a".into(),
             "aac".into(),
@@ -8118,7 +8121,6 @@ fn pack_mp4(
             "48000".into(),
             "-ac".into(),
             "1".into(),
-            "-shortest".into(),
         ]);
     }
     args.extend([
@@ -11166,5 +11168,78 @@ mod tests {
             data: vec![0x00],
         };
         assert!(decode_xm_audio(&unknown).is_none());
+    }
+
+    #[test]
+    fn packed_archive_mp4_keeps_the_audio_track() {
+        let dir = std::env::temp_dir().join(format!("observer-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("clip.h264");
+        let pcm = dir.join("clip.pcm");
+        let mp4 = dir.join("clip.mp4");
+        let built = Command::new(ffmpeg_path())
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=25:duration=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "h264",
+            ])
+            .arg(&video)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("ffmpeg");
+        assert!(built.success(), "ffmpeg не собрал тестовое видео");
+        let mut samples = Vec::new();
+        for index in 0..8000 {
+            let sample = ((index as f32 / 12.0).sin() * 8000.0) as i16;
+            samples.extend_from_slice(&sample.to_le_bytes());
+        }
+        std::fs::write(&pcm, samples).unwrap();
+        pack_mp4(
+            &video,
+            Some(&pcm),
+            8000,
+            25,
+            &mp4,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&mp4)
+            .output()
+            .expect("ffprobe");
+        assert!(probe.status.success());
+        assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "aac");
+        let decoded = Command::new(ffmpeg_path())
+            .args(["-v", "error", "-i"])
+            .arg(&mp4)
+            .args(["-map", "0:a:0", "-f", "s16le", "-"])
+            .output()
+            .expect("ffmpeg");
+        assert!(decoded.status.success());
+        assert!(
+            decoded.stdout.chunks_exact(2).any(|pair| i16::from_le_bytes([pair[0], pair[1]]) != 0),
+            "в MP4 нет слышимого звука"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

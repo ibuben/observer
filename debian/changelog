@@ -1,3 +1,10 @@
+exunity-observer (1.2.5) unstable; urgency=medium
+
+  * Archive downloads keep the recording audio in the MP4. ffmpeg was
+    cutting the AAC track away because the raw video had no timestamps.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 14 Dec 2026 18:40:00 +0500
+
 exunity-observer (1.2.4) unstable; urgency=medium
 
   * Archive playback has a sound button, and a download keeps the recording
