@@ -79,21 +79,35 @@ pub enum Frame {
 
 /// Забирает один кадр из буфера полезной нагрузки XM.
 /// `None` значит, что кадр ещё не собран целиком.
+///
+/// В конце скачивания архива регистратор дописывает хвост из байт `0xFF`.
+/// Это не кадр: такой хвост отбрасывается, иначе разбор падает с «неизвестный кадр FFFFFFFF».
 pub fn pull_frame(buf: &mut Vec<u8>) -> Result<Option<Frame>, Error> {
-    if buf.len() < 4 {
-        return Ok(None);
-    }
-    if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        let data = std::mem::take(buf);
-        return Ok(Some(Frame::Video(VideoFrame {
-            codec: Codec::Jpeg,
-            keyframe: true,
-            width: 0,
-            height: 0,
-            fps: 0,
-            time: None,
-            data,
-        })));
+    loop {
+        if buf.len() < 4 {
+            return Ok(None);
+        }
+        if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            let data = std::mem::take(buf);
+            return Ok(Some(Frame::Video(VideoFrame {
+                codec: Codec::Jpeg,
+                keyframe: true,
+                width: 0,
+                height: 0,
+                fps: 0,
+                time: None,
+                data,
+            })));
+        }
+        if buf.starts_with(&[0xFF, 0xFF, 0xFF, 0xFF]) {
+            let skip = buf
+                .iter()
+                .position(|byte| *byte != 0xFF)
+                .unwrap_or(buf.len());
+            buf.drain(..skip);
+            continue;
+        }
+        break;
     }
 
     let kind = u32::from_be_bytes(buf[0..4].try_into().unwrap());
@@ -161,12 +175,18 @@ pub fn pull_frame(buf: &mut Vec<u8>) -> Result<Option<Frame>, Error> {
             (8, len, placeholder)
         }
         _ => {
-            return Err(Error::Protocol(trf!("неизвестный кадр {kind}", kind = format!("{:08X}", kind))));
+            return Err(Error::Protocol(trf!(
+                "неизвестный кадр {kind}",
+                kind = format!("{:08X}", kind)
+            )));
         }
     };
 
     if media_len > MAX_FRAME {
-        return Err(Error::Protocol(trf!("кадр {media_len} байт больше допустимого", media_len = media_len)));
+        return Err(Error::Protocol(trf!(
+            "кадр {media_len} байт больше допустимого",
+            media_len = media_len
+        )));
     }
     if buf.len() < header_len + media_len {
         return Ok(None);
@@ -185,6 +205,79 @@ pub fn pull_frame(buf: &mut Vec<u8>) -> Result<Option<Frame>, Error> {
         Frame::Info(_) => Frame::Info(data),
     };
     Ok(Some(frame))
+}
+
+/// Сдвигает буфер к началу кадра XM.
+/// Окно скачивания архива может начаться с середины кадра, поэтому байты
+/// до ближайшей метки `00 00 01 FC/FD/FE/FA/F9` или JPEG отбрасываются.
+/// Хвост, который ещё может оказаться началом метки, остаётся в буфере.
+pub fn align_frames(buf: &mut Vec<u8>) {
+    if frame_aligned(buf) {
+        return;
+    }
+    if let Some(at) = find_frame_start(buf) {
+        if at > 0 {
+            buf.drain(..at);
+        }
+        return;
+    }
+    let keep = partial_start_len(buf);
+    if buf.len() > keep {
+        buf.drain(..buf.len() - keep);
+    }
+}
+
+fn frame_aligned(buf: &[u8]) -> bool {
+    if buf.is_empty() || partial_start_len(buf) == buf.len() {
+        return true;
+    }
+    if buf.starts_with(&[0xFF, 0xFF, 0xFF, 0xFF]) {
+        return true;
+    }
+    buf.starts_with(&[0xFF, 0xD8, 0xFF]) || known_frame_start(buf)
+}
+
+fn known_frame_start(buf: &[u8]) -> bool {
+    buf.len() >= 4
+        && buf[0] == 0
+        && buf[1] == 0
+        && buf[2] == 1
+        && matches!(buf[3], 0xF9 | 0xFA | 0xFC | 0xFD | 0xFE)
+}
+
+fn find_frame_start(buf: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    while index < buf.len() {
+        if buf[index..].starts_with(&[0xFF, 0xD8, 0xFF]) || known_frame_start(&buf[index..]) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn partial_start_len(buf: &[u8]) -> usize {
+    if buf.is_empty() {
+        return 0;
+    }
+    let tail = if buf.len() >= 3 {
+        &buf[buf.len() - 3..]
+    } else {
+        buf
+    };
+    if [0x00, 0x00, 0x01].starts_with(tail) || [0xFF, 0xD8, 0xFF].starts_with(tail) {
+        return tail.len();
+    }
+    if tail.len() >= 2 {
+        let pair = &tail[tail.len() - 2..];
+        if pair == [0x00, 0x00] || pair == [0xFF, 0xD8] {
+            return 2;
+        }
+    }
+    if matches!(tail.last(), Some(0x00 | 0xFF)) {
+        return 1;
+    }
+    0
 }
 
 fn codec_from_byte(value: u8) -> Codec {
@@ -304,5 +397,46 @@ mod tests {
         assert!(!video.keyframe);
         assert_eq!(video.data, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(buf, vec![11]);
+    }
+
+    #[test]
+    fn download_padding_is_not_a_frame() {
+        let mut buf = i_frame(&[0, 0, 0, 1, 0x65]);
+        buf.extend_from_slice(&[0xFF; 8]);
+        let Frame::Video(video) = pull_frame(&mut buf).unwrap().unwrap() else {
+            panic!("ожидался видеокадр");
+        };
+        assert_eq!(video.data, vec![0, 0, 0, 1, 0x65]);
+        assert!(pull_frame(&mut buf).unwrap().is_none());
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn jpeg_is_kept_when_padding_is_skipped() {
+        let mut buf = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00];
+        let Frame::Video(video) = pull_frame(&mut buf).unwrap().unwrap() else {
+            panic!("ожидался JPEG");
+        };
+        assert_eq!(video.codec, Codec::Jpeg);
+        assert_eq!(video.data, vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00]);
+    }
+
+    #[test]
+    fn align_skips_bytes_before_the_first_frame() {
+        let mut buf = vec![0x11, 0x22, 0x33];
+        buf.extend_from_slice(&i_frame(&[9, 9]));
+        align_frames(&mut buf);
+        let Frame::Video(video) = pull_frame(&mut buf).unwrap().unwrap() else {
+            panic!("ожидался видеокадр");
+        };
+        assert_eq!(video.data, vec![9, 9]);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn align_keeps_a_split_marker() {
+        let mut buf = vec![0x55, 0x00, 0x00];
+        align_frames(&mut buf);
+        assert_eq!(buf, vec![0x00, 0x00]);
     }
 }

@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::error::{device_message, Error};
-use crate::i18n::tr;
-use crate::frame::{pull_frame, AudioFrame, Codec, Frame, VideoFrame, WallTime};
+use crate::frame::{align_frames, pull_frame, AudioFrame, Codec, Frame, VideoFrame, WallTime};
 use crate::hash::sofia_hash;
+use crate::i18n::tr;
 use crate::packet::{self, set_timeouts};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -54,9 +54,7 @@ impl StreamKind {
         match text {
             "main" | "Main" => Ok(StreamKind::Main),
             "sub" | "extra" | "Extra" => Ok(StreamKind::Extra),
-            _ => Err(Error::Protocol(
-                tr("поток должен быть main или sub").into(),
-            )),
+            _ => Err(Error::Protocol(tr("поток должен быть main или sub").into())),
         }
     }
 }
@@ -137,14 +135,11 @@ impl Session {
         let addr = format!("{host}:{port}");
         let mut last_error = None;
         let mut stream = None;
-        for socket in addr
-            .to_socket_addrs()
-            .map_err(|source| Error::Connect {
-                host: host.to_string(),
-                port,
-                source,
-            })?
-        {
+        for socket in addr.to_socket_addrs().map_err(|source| Error::Connect {
+            host: host.to_string(),
+            port,
+            source,
+        })? {
             match TcpStream::connect_timeout(&socket, Duration::from_secs(8)) {
                 Ok(tcp) => {
                     stream = Some(tcp);
@@ -270,7 +265,10 @@ impl Session {
                 break;
             }
             let page_len = page.len();
-            let next_cursor = page.last().map(|item| item.begin.clone()).unwrap_or(cursor.clone());
+            let next_cursor = page
+                .last()
+                .map(|item| item.begin.clone())
+                .unwrap_or(cursor.clone());
             let mut added = 0;
             for item in page {
                 if seen.insert(item.path.clone()) {
@@ -416,7 +414,11 @@ impl Session {
         }
     }
 
-    pub fn download(&mut self, spec: &PlaybackSpec, out: &mut dyn Write) -> Result<DownloadStats, Error> {
+    pub fn download(
+        &mut self,
+        spec: &PlaybackSpec,
+        out: &mut dyn Write,
+    ) -> Result<DownloadStats, Error> {
         self.download_with(spec, out, |_| true, |_| true)
     }
 
@@ -443,7 +445,11 @@ impl Session {
         let mut idle = Instant::now();
         loop {
             self.maybe_keepalive()?;
-            while let Some(frame) = pull_frame(&mut self.pending)? {
+            loop {
+                align_frames(&mut self.pending);
+                let Some(frame) = pull_frame(&mut self.pending)? else {
+                    break;
+                };
                 match frame {
                     Frame::Audio(audio) => {
                         if !on_audio(&audio) {
@@ -546,7 +552,9 @@ impl Session {
         let mut titles = self.channel_titles()?;
         let index = channel as usize;
         if titles.is_empty() || index >= titles.len() {
-            return Err(Error::Protocol(tr("регистратор не отдал имя этого канала").into()));
+            return Err(Error::Protocol(
+                tr("регистратор не отдал имя этого канала").into(),
+            ));
         }
         titles[index] = title.to_string();
         self.request(CHANNEL_TITLE_SET, "ChannelTitle", json!(titles.clone()))?;
@@ -818,7 +826,10 @@ fn session_hex(id: u32) -> String {
 }
 
 fn parse_session(text: &str) -> Result<u32, Error> {
-    let hex = text.trim().trim_start_matches("0x").trim_start_matches("0X");
+    let hex = text
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
     u32::from_str_radix(hex, 16).map_err(|_| Error::Protocol(format!("SessionID {text}")))
 }
 
@@ -1013,7 +1024,12 @@ mod tests {
             );
             let (msg, _) = read_json(&mut stream);
             assert_eq!(msg, FILE_QUERY);
-            write_json(&mut stream, 5, 1441, json!({"Ret": 119, "SessionID": "0x00000005"}));
+            write_json(
+                &mut stream,
+                5,
+                1441,
+                json!({"Ret": 119, "SessionID": "0x00000005"}),
+            );
 
             let (msg, _) = read_json(&mut stream);
             assert_eq!(msg, FILE_QUERY);
@@ -1027,10 +1043,20 @@ mod tests {
                     })
                 })
                 .collect();
-            write_json(&mut stream, 5, 1441, json!({"Ret": 100, "OPFileQuery": page}));
+            write_json(
+                &mut stream,
+                5,
+                1441,
+                json!({"Ret": 100, "OPFileQuery": page}),
+            );
             let (msg, _) = read_json(&mut stream);
             assert_eq!(msg, FILE_QUERY);
-            write_json(&mut stream, 5, 1441, json!({"Ret": 119, "SessionID": "0x00000005"}));
+            write_json(
+                &mut stream,
+                5,
+                1441,
+                json!({"Ret": 119, "SessionID": "0x00000005"}),
+            );
         });
         let (host, port) = addr.rsplit_once(':').unwrap();
         let mut session = Session::connect(host, port.parse().unwrap(), "admin", "").unwrap();
@@ -1064,10 +1090,7 @@ mod tests {
             );
             let (msg, body) = read_json(&mut stream);
             assert_eq!(msg, CHANNEL_TITLE_SET);
-            assert_eq!(
-                body["ChannelTitle"],
-                json!(["Kuhnya", "двор", "koridor"])
-            );
+            assert_eq!(body["ChannelTitle"], json!(["Kuhnya", "двор", "koridor"]));
             write_json(&mut stream, 3, 1047, json!({"Ret": 100}));
             let (msg, _) = read_json(&mut stream);
             assert_eq!(msg, CHANNEL_TITLE);
@@ -1137,7 +1160,12 @@ mod tests {
             let (msg, claim) = read_json(&mut stream);
             assert_eq!(msg, MONITOR_CLAIM);
             assert_eq!(claim["OPMonitor"]["Parameter"]["StreamType"], "Extra");
-            write_json(&mut stream, 1, 1414, json!({"Ret": 100, "SessionID": "0x00000001"}));
+            write_json(
+                &mut stream,
+                1,
+                1414,
+                json!({"Ret": 100, "SessionID": "0x00000001"}),
+            );
             let (msg, _) = read_json(&mut stream);
             assert_eq!(msg, MONITOR_START);
             let (msg, iframe) = read_json(&mut stream);
@@ -1172,5 +1200,65 @@ mod tests {
         assert_eq!(frame.width, 1280);
         assert_eq!(frame.height, 720);
         assert_eq!(frame.data, vec![9, 9, 9, 9]);
+    }
+
+    #[test]
+    fn download_keeps_video_when_the_file_ends_with_ff_padding() {
+        let addr = serve(|mut stream| {
+            let _ = read_json(&mut stream);
+            write_json(
+                &mut stream,
+                1,
+                1001,
+                json!({"Ret": 100, "SessionID": "0x00000001", "AliveInterval": 20}),
+            );
+            let (msg, claim) = read_json(&mut stream);
+            assert_eq!(msg, PLAY_CLAIM);
+            assert_eq!(claim["OPPlayBack"]["Action"], "Claim");
+            write_json(
+                &mut stream,
+                1,
+                1425,
+                json!({"Ret": 100, "SessionID": "0x00000001"}),
+            );
+            let (msg, start) = read_json(&mut stream);
+            assert_eq!(msg, PLAY_CTRL);
+            assert_eq!(start["OPPlayBack"]["Action"], "DownloadStart");
+
+            let time = WallTime {
+                year: 2026,
+                month: 10,
+                day: 6,
+                hour: 1,
+                minute: 2,
+                second: 3,
+            };
+            let mut payload = vec![0x31, 0x32, 0x33];
+            payload.extend_from_slice(&0x1FCu32.to_be_bytes());
+            payload.push(2);
+            payload.push(25);
+            payload.push(160);
+            payload.push(90);
+            payload.extend_from_slice(&time.to_bits().to_le_bytes());
+            payload.extend_from_slice(&4u32.to_le_bytes());
+            payload.extend_from_slice(&[9, 9, 9, 9]);
+            payload.extend_from_slice(&[0xFF; 16]);
+            packet::write_packet(&mut stream, 1, 1, 1426, &payload).unwrap();
+            packet::write_packet(&mut stream, 1, 2, 1426, &[]).unwrap();
+            let _ = packet::read_packet(&mut stream);
+        });
+        let (host, port) = addr.rsplit_once(':').unwrap();
+        let mut session = Session::connect(host, port.parse().unwrap(), "admin", "").unwrap();
+        let spec = PlaybackSpec {
+            channel: 0,
+            begin: "2026-10-06 01:00:00".into(),
+            end: "2026-10-06 01:05:00".into(),
+            path: Some("/idea0/a.h264".into()),
+        };
+        let mut out = Vec::new();
+        let stats = session.download(&spec, &mut out).unwrap();
+        assert_eq!(out, vec![9, 9, 9, 9]);
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.bytes, 4);
     }
 }
