@@ -2240,7 +2240,7 @@ impl Viewer {
                 let _ = std::fs::remove_file(&raw_path);
             };
             match result {
-                Ok((bytes, fps, rate, heard, codec)) if pack || rate > 0 => {
+                Ok((bytes, fps, rate, heard, codec)) if pack => {
                     *status.lock().unwrap() = tr("Собираю MP4…").into();
                     let audio = (rate > 0).then_some(pcm_path.as_path());
                     match pack_mp4(&part_path, audio, rate, fps, &mp4_path, &cancel) {
@@ -2290,7 +2290,7 @@ impl Viewer {
                         }
                     }
                 }
-                Ok((bytes, _, _, heard, codec)) => {
+                Ok((bytes, _, rate, heard, codec)) => {
                     let kept = match sniff_saved(&part_path) {
                         Some(Codec::H265) => {
                             let hevc = raw_path.with_extension("h265");
@@ -2303,7 +2303,9 @@ impl Viewer {
                         }
                     };
                     let _ = std::fs::remove_file(&pcm_path);
-                    let note = if heard {
+                    let note = if rate > 0 {
+                        tr("поток без контейнера, звук сохраняется только в MP4").to_string()
+                    } else if heard {
                         trf!(
                             "поток без контейнера, звук кодека {codec} не сохранён",
                             codec = format!("{codec:02X}")

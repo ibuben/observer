@@ -50,6 +50,7 @@
     "картинка без перекодирования, в записи не было звука": "video not re-encoded, the recording had no audio",
     "картинка без перекодирования, звук кодека {codec} не поддерживается": "video not re-encoded, audio codec {codec} is not supported",
     "поток без контейнера, звук кодека {codec} не сохранён": "raw stream without a container, audio codec {codec} was not saved",
+    "поток без контейнера, звук сохраняется только в MP4": "raw stream without a container, audio is saved only in MP4",
     "поток без контейнера": "raw stream without a container",
     "Сохранено {mp4_path} · {size} · {sound}": "Saved {mp4_path} · {size} · {sound}",
     "Не удалось собрать MP4: {err}. Оставлен поток {kept}": "Could not build MP4: {err}. Kept the raw stream {kept}",

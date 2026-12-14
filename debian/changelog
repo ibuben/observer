@@ -2,6 +2,8 @@ exunity-observer (1.2.5) unstable; urgency=medium
 
   * Archive downloads keep the recording audio in the MP4. ffmpeg was
     cutting the AAC track away because the raw video had no timestamps.
+  * Clearing "Convert to MP4" saves the raw video stream again. Sound is
+    kept only when the file is packed as MP4.
 
  -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 14 Dec 2026 18:40:00 +0500
 
