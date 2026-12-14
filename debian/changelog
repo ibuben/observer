@@ -1,3 +1,11 @@
+exunity-observer (1.2.3) unstable; urgency=medium
+
+  * Archive download from a Xiongmai recorder no longer fails at the end
+    with unknown frame FFFFFFFF. Trailing 0xFF padding is ignored, so the
+    downloaded file is kept.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Mon, 14 Dec 2026 15:11:00 +0500
+
 exunity-observer (1.2.2) unstable; urgency=medium
 
   * Linux: only one instance; a second start focuses the running window.
