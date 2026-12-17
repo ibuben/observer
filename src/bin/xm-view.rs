@@ -272,6 +272,10 @@ fn focus_if_another_launch(ctx: &egui::Context) {
     ));
 }
 
+fn default_grid_extra() -> bool {
+    true
+}
+
 fn default_accent() -> [u8; 3] {
     [DEFAULT_ACCENT.r(), DEFAULT_ACCENT.g(), DEFAULT_ACCENT.b()]
 }
@@ -606,7 +610,8 @@ enum Page {
 struct Picture {
     width: usize,
     height: usize,
-    rgba: Arc<Vec<u8>>,
+    /// Decoded frame, handed to egui as is: the texture upload reads this buffer without a copy.
+    image: Arc<egui::ColorImage>,
     seq: u64,
 }
 
@@ -615,7 +620,7 @@ impl Picture {
         Self {
             width: 0,
             height: 0,
-            rgba: Arc::new(Vec::new()),
+            image: Arc::new(egui::ColorImage::default()),
             seq: 0,
         }
     }
@@ -751,6 +756,9 @@ struct StreamSlot {
     picture: Mutex<Picture>,
     audio_out: Mutex<Option<SyncSender<PcmChunk>>>,
     awake: AtomicBool,
+    /// Largest picture the window needs from this stream, as an index into `FIT_BOXES`
+    /// (0 means full size). ffmpeg scales the frame down to it.
+    fit: AtomicU8,
     clock: Mutex<Option<WallTime>>,
     play_speed: AtomicU8,
     seek_to: Mutex<Option<String>>,
@@ -764,6 +772,7 @@ impl StreamSlot {
             picture: Mutex::new(Picture::new()),
             audio_out: Mutex::new(None),
             awake: AtomicBool::new(true),
+            fit: AtomicU8::new(0),
             clock: Mutex::new(None),
             play_speed: AtomicU8::new(1),
             seek_to: Mutex::new(None),
@@ -776,7 +785,7 @@ impl StreamSlot {
             let _ = socket.shutdown(Shutdown::Both);
         }
         let mut picture = self.picture.lock().unwrap();
-        picture.rgba = Arc::new(Vec::new());
+        picture.image = Arc::new(egui::ColorImage::default());
         picture.width = 0;
         picture.height = 0;
         picture.seq = 0;
@@ -813,6 +822,11 @@ struct Cell {
     slot: Arc<StreamSlot>,
     seen: u64,
     texture: Option<egui::TextureHandle>,
+    /// Stream the cell was last started with.
+    stream: Option<StreamKind>,
+    /// Keep the last picture on screen while the cell reconnects to another stream,
+    /// from this moment for at most `HOLD_PICTURE`.
+    hold: Option<Instant>,
 }
 
 impl Cell {
@@ -822,6 +836,8 @@ impl Cell {
             slot: StreamSlot::new(),
             seen: 0,
             texture: None,
+            stream: None,
+            hold: None,
         }
     }
 }
@@ -942,6 +958,8 @@ struct Viewer {
     stream: StreamKind,
     default_stream: StreamKind,
     hwaccel: bool,
+    /// Grid cells take the extra stream; the main one only for the camera opened large.
+    grid_extra: bool,
     download_mp4: bool,
     language: String,
     languages: Vec<xm_nvr::i18n::LanguageInfo>,
@@ -1099,6 +1117,7 @@ impl Viewer {
     stream: stream_from_name(&saved.stream),
     default_stream: stream_from_name(&saved.stream),
             hwaccel: saved.hwaccel,
+            grid_extra: saved.grid_extra,
             download_mp4: saved.download_mp4,
             language,
             languages: xm_nvr::i18n::available(&language_dir()),
@@ -1212,6 +1231,7 @@ impl Viewer {
             layout: self.layout,
             stream: stream_name(self.default_stream).into(),
             hwaccel: self.hwaccel,
+            grid_extra: self.grid_extra,
             download_mp4: self.download_mp4,
             door_call: self.door_call,
             door_camera: self.door_camera,
@@ -1403,8 +1423,9 @@ impl Viewer {
     }
 
     fn stop_grid(&mut self) {
-        for cell in &self.cells {
+        for cell in &mut self.cells {
             cell.slot.stop();
+            cell.stream = None;
         }
     }
 
@@ -1419,19 +1440,52 @@ impl Viewer {
         }
     }
 
+    /// Stream cell `index` should play: with `grid_extra` the main stream goes only to
+    /// the camera opened large (or the single cell of a 1×1 grid), the others take the extra one.
+    fn cell_stream(&self, index: usize) -> StreamKind {
+        let large = self.layout <= 1 || self.focus == Some(index);
+        if self.grid_extra && !large {
+            StreamKind::Extra
+        } else {
+            self.stream_kind()
+        }
+    }
+
+    /// Restarts the cells whose stream no longer matches `cell_stream`, for example after a
+    /// camera was opened large or brought back into the grid. The last picture stays on
+    /// screen until the other stream sends its first frame.
+    fn follow_cell_streams(&mut self) {
+        if self.page != Page::Live {
+            return;
+        }
+        for index in self.grid_indices() {
+            let cell = &self.cells[index];
+            let (Some(source), Some(running)) = (cell.source, cell.stream) else {
+                continue;
+            };
+            if running != self.cell_stream(index) {
+                let texture = self.cells[index].texture.take();
+                self.start_cell(index, source);
+                let cell = &mut self.cells[index];
+                cell.hold = texture.is_some().then(Instant::now);
+                cell.texture = texture;
+            }
+        }
+    }
+
     fn sync_streams(&mut self) {
         let active = self.grid_indices();
-        let stream = self.stream_kind();
         let plan: Vec<(usize, Option<Source>)> = (0..MAX_CELLS)
             .map(|index| (index, self.cells[index].source))
             .collect();
         for (index, source) in plan {
             if active.contains(&index) {
                 if let Some(source) = source {
-                    self.start_cell(index, source, stream);
+                    self.start_cell(index, source);
                 }
             } else {
                 self.cells[index].slot.stop();
+                self.cells[index].stream = None;
             }
         }
     }
@@ -1488,10 +1542,9 @@ impl Viewer {
             self.set_status(self.source_label(source));
             return;
         }
-        let stream = self.stream_kind();
         let name = self.source_label(source);
         self.set_status(trf!("Открываю {name}", name = name));
-        self.start_cell(index, source, stream);
+        self.start_cell(index, source);
     }
 
     fn clear_source_except(&mut self, keep: usize, source: Source) {
@@ -1578,7 +1631,8 @@ impl Viewer {
         self.set_status(trf!("Сетка: {visible} из {sources} каналов", visible = visible.min(sources.len()), sources = sources.len()));
     }
 
-    fn start_cell(&mut self, index: usize, source: Source, stream: StreamKind) {
+    fn start_cell(&mut self, index: usize, source: Source) {
+        let stream = self.cell_stream(index);
         let (kind, host, port, user, password) = match self.device_credentials(source.device_id) {
             Ok(value) => value,
             Err(err) => {
@@ -1590,6 +1644,8 @@ impl Viewer {
         let generation = slot.begin();
         self.cells[index].seen = 0;
         self.cells[index].texture = None;
+        self.cells[index].hold = None;
+        self.cells[index].stream = Some(stream);
         let status = Arc::clone(&self.status);
         let hwaccel = self.hwaccel;
         let channel = source.channel;
@@ -2401,15 +2457,16 @@ impl Viewer {
             return;
         };
         let picture = cell.slot.picture.lock().unwrap();
-        if picture.rgba.is_empty() || picture.width == 0 {
+        if picture.image.pixels.is_empty() || picture.width == 0 {
             drop(picture);
             self.set_status(tr("В выбранной ячейке нет кадра"));
             return;
         }
         let width = picture.width;
         let height = picture.height;
-        let rgba = Arc::clone(&picture.rgba);
+        let image = Arc::clone(&picture.image);
         drop(picture);
+        let rgba = image.as_raw();
         let dir = snapshot_dir();
         let name = format!("cell-{}-{:03}.jpg", index + 1, picture_stamp());
         let path = dir.join(name);
@@ -2444,6 +2501,7 @@ impl Viewer {
                 &mut self.archive_seen,
                 &mut self.archive_texture,
                 "archive",
+                &mut None,
             );
             return;
         }
@@ -2455,7 +2513,7 @@ impl Viewer {
         if visible.contains(&priority) {
             let name = format!("cell{priority}");
             let cell = &mut self.cells[priority];
-            if refresh_slot(ctx, &cell.slot, &mut cell.seen, &mut cell.texture, &name) {
+            if refresh_slot(ctx, &cell.slot, &mut cell.seen, &mut cell.texture, &name, &mut cell.hold) {
                 budget = budget.saturating_sub(1);
             }
         }
@@ -2471,7 +2529,7 @@ impl Viewer {
             }
             let name = format!("cell{index}");
             let cell = &mut self.cells[index];
-            if refresh_slot(ctx, &cell.slot, &mut cell.seen, &mut cell.texture, &name) {
+            if refresh_slot(ctx, &cell.slot, &mut cell.seen, &mut cell.texture, &name, &mut cell.hold) {
                 budget = budget.saturating_sub(1);
             }
         }
@@ -2517,6 +2575,7 @@ impl eframe::App for Viewer {
         }
         self.finish_list_click(ctx);
         self.refresh_links();
+        self.follow_cell_streams();
         self.refresh_textures(ctx);
         let status = self.status_line();
         let devices = self.devices.lock().unwrap().clone();
@@ -3102,6 +3161,14 @@ impl Viewer {
             }
             egui::Rect::from_min_max(egui::pos2(rect.left(), header.bottom()), rect.max)
         };
+        if let Some(cell) = self.cells.get(index) {
+            // Tell the decoder how big this cell is on screen, so ffmpeg sends no more pixels
+            // than the cell can show.
+            let ppp = ui.ctx().pixels_per_point();
+            cell.slot
+                .fit
+                .store(fit_for(video.width() * ppp, video.height() * ppp), Ordering::Release);
+        }
         if let Some(texture) = self.cells.get(index).and_then(|cell| cell.texture.as_ref()) {
             let fitted = place_video(
                 video,
@@ -3368,7 +3435,7 @@ impl Viewer {
             }
             if let Some(source) = hold.previous {
                 if self.page == Page::Live || hold.page == Page::Live {
-                    self.start_cell(hold.index, source, self.stream_kind());
+                    self.start_cell(hold.index, source);
                 }
             }
         }
@@ -5008,6 +5075,12 @@ impl Viewer {
                     self.stream = StreamKind::Extra;
                 }
                 setting_note(ui, tr("Меньшее разрешение. Удобен, когда на экране много камер."));
+                ui.add_space(12.0);
+                ui.checkbox(
+                    &mut self.grid_extra,
+                    with_icon(ph::SQUARES_FOUR, tr("В сетке — дополнительный поток")),
+                );
+                setting_note(ui, tr("Основной поток получает только камера, развёрнутая на весь экран, или единственная камера в сетке 1×1. Остальные ячейки берут дополнительный поток: так процессор нагружен гораздо меньше."));
             });
             settings_section(ui, with_icon(ph::CPU, tr("Декодирование")), |ui| {
                 ui.label(
@@ -8568,6 +8641,8 @@ struct Settings {
     layout: u32,
     stream: String,
     hwaccel: bool,
+    #[serde(default = "default_grid_extra")]
+    grid_extra: bool,
     #[serde(default)]
     download_mp4: bool,
     #[serde(default)]
@@ -8600,6 +8675,7 @@ impl Default for Settings {
             layout: 16,
             stream: "extra".into(),
             hwaccel: false,
+            grid_extra: default_grid_extra(),
             download_mp4: false,
             door_call: false,
             door_camera: None,
@@ -9107,35 +9183,42 @@ fn fit_rect(bounds: egui::Rect, width: f32, height: f32) -> egui::Rect {
     egui::Rect::from_center_size(bounds.center(), egui::vec2(width * scale, height * scale))
 }
 
+/// How long a cell keeps its last picture while it reconnects to another stream.
+const HOLD_PICTURE: Duration = Duration::from_secs(5);
+
+/// `hold` keeps the old texture while the stream has no frame yet (a reconnect to
+/// another stream of the same camera), for at most `HOLD_PICTURE`; it is cleared once
+/// a new frame is shown.
 fn refresh_slot(
     ctx: &egui::Context,
     slot: &StreamSlot,
     seen: &mut u64,
     texture: &mut Option<egui::TextureHandle>,
     name: &str,
+    hold: &mut Option<Instant>,
 ) -> bool {
     let snapshot = {
         let picture = slot.picture.lock().unwrap();
         if picture.seq == 0 {
             *seen = 0;
+            if hold.is_some_and(|since| since.elapsed() < HOLD_PICTURE) {
+                return false;
+            }
+            *hold = None;
             *texture = None;
             return false;
         }
-        if picture.seq == *seen || picture.rgba.is_empty() {
+        if picture.seq == *seen || picture.image.pixels.is_empty() {
             return false;
         }
-        (
-            picture.seq,
-            picture.width,
-            picture.height,
-            Arc::clone(&picture.rgba),
-        )
+        (picture.seq, Arc::clone(&picture.image))
     };
-    let (seq, width, height, rgba) = snapshot;
-    if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+    let (seq, image) = snapshot;
+    let [width, height] = image.size;
+    if width == 0 || height == 0 || image.pixels.len() != width * height {
         return false;
     }
-    let image = egui::ColorImage::from_rgba_premultiplied([width, height], &rgba);
+    *hold = None;
     let options = egui::TextureOptions::LINEAR;
     if let Some(texture) = texture.as_mut() {
         texture.set(image, options);
@@ -9595,6 +9678,10 @@ fn run_hik(
         if (resume_key || !primed) && !nal.keyframe {
             continue;
         }
+        if nal.keyframe && decoder_outdated(&decoder, &slot) {
+            // The cell changed size: a keyframe is where a decoder with the new scale can start.
+            decoder = None;
+        }
         if decoder.is_none() {
             match open_decoder(codec, &slot, &mut hw) {
                 Ok(opened) => decoder = Some(opened),
@@ -9913,6 +10000,7 @@ fn run_media(
     let mut primed = false;
     let mut resume_key = false;
     let mut asked_key = false;
+    let mut asked_fit = false;
     let mut warned_audio = false;
     let mut applied_speed = 1u8;
     let mut forgive = 0u8;
@@ -9993,6 +10081,22 @@ fn run_media(
                         }
                         decoder = None;
                         chosen = Some(sniffed);
+                    }
+                }
+                if decoder_outdated(&decoder, &slot) {
+                    // The cell changed size: switch to a decoder with the new scale at
+                    // the next keyframe, and ask the recorder for one right away.
+                    if frame.keyframe {
+                        if let Some(decoder) = decoder.as_mut() {
+                            decoder.kill();
+                        }
+                        decoder = None;
+                        asked_fit = false;
+                    } else if !asked_fit {
+                        if let Some((channel, stream)) = live {
+                            let _ = session.force_iframe(channel, stream);
+                        }
+                        asked_fit = true;
                     }
                 }
                 if decoder.is_none() {
@@ -10172,6 +10276,28 @@ struct Decoder {
     child: Child,
     stdin: Option<std::process::ChildStdin>,
     errors: Arc<Mutex<String>>,
+    /// The `StreamSlot::fit` this ffmpeg scales to.
+    fit: u8,
+}
+
+/// Picture sizes ffmpeg scales live video down to, smallest first. A cell gets the
+/// smallest box that covers it on screen; a cell larger than all of them gets the full frame.
+const FIT_BOXES: [(u32, u32); 5] = [(640, 360), (960, 540), (1280, 720), (1920, 1080), (2560, 1440)];
+
+/// `StreamSlot::fit` for a picture of `width`×`height` physical pixels.
+fn fit_for(width: f32, height: f32) -> u8 {
+    FIT_BOXES
+        .iter()
+        .position(|&(w, h)| w as f32 >= width && h as f32 >= height)
+        .map_or(0, |index| index as u8 + 1)
+}
+
+/// Run-loop check: after a keyframe the decoder can be swapped for one with the size
+/// the window wants now, without a broken picture.
+fn decoder_outdated(decoder: &Option<Decoder>, slot: &StreamSlot) -> bool {
+    decoder
+        .as_ref()
+        .is_some_and(|decoder| decoder.fit != slot.fit.load(Ordering::Acquire))
 }
 
 impl Decoder {
@@ -10182,6 +10308,13 @@ impl Decoder {
             Codec::H264 | Codec::Jpeg => "h264",
         };
         let hw = hwaccel && matches!(codec, Codec::H264 | Codec::H265);
+        let fit = slot.fit.load(Ordering::Acquire);
+        let scale = FIT_BOXES.get(usize::from(fit).wrapping_sub(1)).map(|&(w, h)| {
+            // Shrink only, keep the picture's proportions, convert to RGBA in the same pass.
+            format!(
+                "scale=w='min(iw,{w})':h='min(ih,{h})':force_original_aspect_ratio=decrease:flags=bilinear"
+            )
+        });
         let mut args = vec![
             "-hide_banner",
             "-loglevel",
@@ -10213,6 +10346,11 @@ impl Decoder {
             "-i",
             "pipe:0",
             "-an",
+        ]);
+        if let Some(scale) = scale.as_deref() {
+            args.extend(["-vf", scale]);
+        }
+        args.extend([
             if ffmpeg_has_fps_mode() { "-fps_mode" } else { "-vsync" },
             "passthrough",
             "-pix_fmt",
@@ -10254,21 +10392,36 @@ impl Decoder {
             *error_slot.lock().unwrap() = text.chars().take(400).collect();
         });
         thread::spawn(move || {
-            let mut input = BufReader::new(stdout);
+            let mut input = BufReader::with_capacity(1 << 16, stdout);
             let mut seq = 0u64;
-            while let Ok((width, height, rgba)) = read_pam_frame(&mut input) {
+            let mut scratch = Vec::new();
+            // The frame egui showed before the current one. Once egui has uploaded it
+            // nobody else holds it, and the next frame is read into the same memory.
+            let mut spare: Option<Arc<egui::ColorImage>> = None;
+            loop {
+                let mut image = spare
+                    .take()
+                    .and_then(|old| Arc::try_unwrap(old).ok())
+                    .unwrap_or_default();
+                if read_pam_frame(&mut input, &mut image, &mut scratch).is_err() {
+                    break;
+                }
                 seq += 1;
+                let [width, height] = image.size;
                 let mut picture = slot.picture.lock().unwrap();
-                picture.rgba = Arc::new(rgba);
+                let old = std::mem::replace(&mut picture.image, Arc::new(image));
                 picture.width = width;
                 picture.height = height;
                 picture.seq = seq;
+                drop(picture);
+                spare = Some(old);
             }
         });
         Ok(Self {
             child,
             stdin,
             errors,
+            fit,
         })
     }
 
@@ -10308,7 +10461,13 @@ fn alternate(codec: Codec) -> Codec {
     }
 }
 
-fn read_pam_frame(input: &mut impl BufRead) -> std::io::Result<(usize, usize, Vec<u8>)> {
+/// Reads one PAM frame into `image`, reusing its memory when the size is unchanged.
+/// `scratch` holds RGB rows when ffmpeg sends three channels.
+fn read_pam_frame(
+    input: &mut impl BufRead,
+    image: &mut egui::ColorImage,
+    scratch: &mut Vec<u8>,
+) -> std::io::Result<()> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -10351,16 +10510,17 @@ fn read_pam_frame(input: &mut impl BufRead) -> std::io::Result<(usize, usize, Ve
             trf!("кадр {width}x{height} depth {depth}", width = width, height = height, depth = depth),
         ));
     }
-    let mut raw = vec![0u8; width * height * depth];
-    input.read_exact(&mut raw)?;
+    image.size = [width, height];
+    image.pixels.resize(width * height, egui::Color32::BLACK);
     if depth == 4 {
-        return Ok((width, height, raw));
+        return input.read_exact(image.as_raw_mut());
     }
-    let mut rgba = Vec::with_capacity(width * height * 4);
-    for pixel in raw.chunks_exact(3) {
-        rgba.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+    scratch.resize(width * height * 3, 0);
+    input.read_exact(scratch)?;
+    for (pixel, rgb) in image.pixels.iter_mut().zip(scratch.chunks_exact(3)) {
+        *pixel = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
     }
-    Ok((width, height, rgba))
+    Ok(())
 }
 
 fn open_decoder(
@@ -11243,5 +11403,52 @@ mod tests {
             "в MP4 нет слышимого звука"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    fn pam(width: usize, height: usize, depth: usize, fill: u8) -> Vec<u8> {
+        let tuple = if depth == 4 { "RGB_ALPHA" } else { "RGB" };
+        let mut data = format!(
+            "P7\nWIDTH {width}\nHEIGHT {height}\nDEPTH {depth}\nMAXVAL 255\nTUPLTYPE {tuple}\nENDHDR\n"
+        )
+        .into_bytes();
+        data.extend(std::iter::repeat(fill).take(width * height * depth));
+        data
+    }
+
+    #[test]
+    fn reads_frames_into_one_buffer() {
+        let mut stream = pam(4, 2, 4, 7);
+        stream.extend(pam(4, 2, 4, 9));
+        stream.extend(pam(2, 2, 3, 5));
+        let mut input = std::io::Cursor::new(stream);
+        let mut image = egui::ColorImage::default();
+        let mut scratch = Vec::new();
+
+        read_pam_frame(&mut input, &mut image, &mut scratch).unwrap();
+        assert_eq!(image.size, [4, 2]);
+        assert_eq!(image.as_raw(), &[7u8; 32][..]);
+        let memory = image.pixels.as_ptr();
+
+        read_pam_frame(&mut input, &mut image, &mut scratch).unwrap();
+        assert_eq!(image.as_raw(), &[9u8; 32][..]);
+        assert_eq!(image.pixels.as_ptr(), memory, "same size reuses the buffer");
+
+        read_pam_frame(&mut input, &mut image, &mut scratch).unwrap();
+        assert_eq!(image.size, [2, 2]);
+        assert!(image.pixels.iter().all(|&pixel| pixel == egui::Color32::from_rgb(5, 5, 5)));
+        assert!(read_pam_frame(&mut input, &mut image, &mut scratch).is_err());
+    }
+
+    #[test]
+    fn picks_smallest_box_covering_the_cell() {
+        assert_eq!(fit_for(300.0, 200.0), 1);
+        assert_eq!(fit_for(700.0, 300.0), 2);
+        assert_eq!(fit_for(1920.0, 1080.0), 4);
+        assert_eq!(fit_for(3000.0, 1600.0), 0);
     }
 }
