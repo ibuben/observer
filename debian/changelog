@@ -1,3 +1,13 @@
+exunity-observer (1.2.6) unstable; urgency=medium
+
+  * Live video in the grid loads the processor far less: ffmpeg scales
+    each camera down to the size of its cell, and frames reach the window
+    without extra copies.
+  * New setting "Extra stream in the grid", on by default: with the main
+    stream chosen, only the camera opened large plays it.
+
+ -- eXUnity LAB <110994089+ibuben@users.noreply.github.com>  Fri, 18 Dec 2026 12:00:00 +0500
+
 exunity-observer (1.2.5) unstable; urgency=medium
 
   * Archive downloads keep the recording audio in the MP4. ffmpeg was
