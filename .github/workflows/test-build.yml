@@ -1,0 +1,40 @@
+name: Test build
+
+# Started by hand from the Actions tab for any branch: builds the Windows app the same
+# way as a release, but publishes no release. The result is an artifact of the run.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          rustup update stable
+          rustup default stable
+          cargo build --release --locked
+
+      - name: Package
+        id: package
+        shell: pwsh
+        run: |
+          $branch = "${{ github.ref_name }}" -replace '[^A-Za-z0-9._-]', '-'
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $name = "observer-test-$branch-$sha-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/xm-view.exe, target/release/xm-nvr.exe, README.md $name
+          Copy-Item lang -Destination $name -Recurse
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      # The artifact is downloaded as one zip holding the folder's files.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.name }}/
+          retention-days: 14

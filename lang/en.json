@@ -565,6 +565,8 @@
     "JSON обрывается": "the JSON is cut off",
     "неразборчивый JSON: {err}": "unreadable JSON: {err}",
     "неизвестный кадр {kind}": "unknown frame {kind}",
-    "кадр {media_len} байт больше допустимого": "frame of {media_len} bytes exceeds the limit"
+    "кадр {media_len} байт больше допустимого": "frame of {media_len} bytes exceeds the limit",
+    "В сетке — дополнительный поток": "Extra stream in the grid",
+    "Основной поток получает только камера, развёрнутая на весь экран, или единственная камера в сетке 1×1. Остальные ячейки берут дополнительный поток: так процессор нагружен гораздо меньше.": "Only the camera opened full screen, or the single camera of a 1×1 grid, gets the main stream. The other cells take the extra stream, which keeps the processor far less busy."
   }
 }

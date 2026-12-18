@@ -565,6 +565,8 @@
     "JSON обрывается": "JSON uzilgan",
     "неразборчивый JSON: {err}": "tushunarsiz JSON: {err}",
     "неизвестный кадр {kind}": "noma’lum kadr {kind}",
-    "кадр {media_len} байт больше допустимого": "{media_len} baytli kadr ruxsat etilganidan katta"
+    "кадр {media_len} байт больше допустимого": "{media_len} baytli kadr ruxsat etilganidan katta",
+    "В сетке — дополнительный поток": "To‘rda — qo‘shimcha oqim",
+    "Основной поток получает только камера, развёрнутая на весь экран, или единственная камера в сетке 1×1. Остальные ячейки берут дополнительный поток: так процессор нагружен гораздо меньше.": "Asosiy oqimni faqat butun ekranga ochilgan kamera yoki 1×1 to‘rdagi yagona kamera oladi. Qolgan kataklar qo‘shimcha oqimni oladi: protsessorga yuk ancha kamayadi."
   }
 }
